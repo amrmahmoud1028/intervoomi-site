@@ -9,7 +9,7 @@
   var who = document.getElementById('pt-who');
   var tabs = document.getElementById('pt-tabs');
   var S = { token: null, tab: 'home', me: null, counts: {}, home: null, inbox: null, apps: null, openMail: null, mail: {},
-            drafts: {}, answers: {}, confirm: null, busy: null, flash: null, login: { step: 'email', email: '', note: '', bad: false } };
+            drafts: {}, answers: {}, confirm: null, busy: null, flash: null, cardChecked: false, login: { step: 'email', email: '', note: '', bad: false } };
 
   function save(v) { try { if (v) localStorage.setItem(KEY, v); else localStorage.removeItem(KEY); } catch (e) { return; } }
   function saved() { try { return localStorage.getItem(KEY); } catch (e) { return null; } }
@@ -73,7 +73,8 @@
       test_account: 'This is a test account, so replies are not sent.',
       not_an_option: 'Pick one of the choices.', already: 'This one was already decided.',
       not_found: 'We could not find that. It may have been handled already.',
-      no_card: 'There is no card saved on your account yet, so we cannot unlock it here. Write to hello@intervoomi.com and we will help you add one.' };
+      no_card: 'There is no card saved on your account yet. Save a card at the bottom of the Home page, then unlock it.',
+      card_setup: 'We could not open the card page. Try again in a minute, or write to hello@intervoomi.com.' };
     return map[r && r.error] || 'That did not work. Try again in a minute.';
   }
   function flash(text, bad) { S.flash = text ? { text: text, bad: !!bad } : null; }
@@ -138,6 +139,7 @@
     return api('home').then(function (r) {
       if (!r.ok) { if (!quiet && r.error !== 'signed_out') { flash(problem(r), true); render(); } return; }
       S.home = r; S.me = r.me; S.counts = r.counts || {};
+      if (r.me && r.me.card_pending && !S.cardChecked) { S.cardChecked = true; finishCard(false); }
       if (!quiet || (S.tab === 'home' && !typing())) render(); else renderHead();
     });
   }
@@ -152,6 +154,43 @@
       if (!r.ok) { if (r.error !== 'signed_out') { flash(problem(r), true); render(); } return; }
       S.apps = r; render();
     });
+  }
+  // ---------- payment card (entered on Stripe's page, never here) ----------
+  function cardName(c) {
+    var b = String((c && c.brand) || 'card');
+    return b.charAt(0).toUpperCase() + b.slice(1) + (c && c.last4 ? ' ending ' + c.last4 : '');
+  }
+  function okCardUrl(u) {
+    return /^https:\/\/checkout\.stripe\.com\//.test(String(u || '')) || (LOCAL && /^http:\/\/(127\.0\.0\.1|localhost)[:\/]/.test(String(u || '')));
+  }
+  function startCard() {
+    S.busy = 'card'; render();
+    api('card_start').then(function (r) {
+      if (r.ok && okCardUrl(r.url)) { location.href = r.url; return; }
+      S.busy = null;
+      flash(r.ok ? problem({ error: 'card_setup' }) : problem(r), true);
+      render();
+    });
+  }
+  function finishCard(loud) {
+    S.cardChecked = true;
+    return api('card_finish').then(function (r) {
+      if (r.ok && r.saved) flash('Card saved: ' + cardName(r.card) + '. It is charged only when a company invites you to interview.');
+      else if (loud && r.ok && r.pending) flash('Stripe has not confirmed the card yet. Give it a minute, then reload this page.', true);
+      else if (loud && !r.ok && r.error !== 'signed_out') flash(problem(r), true);
+      return loadHome();
+    });
+  }
+  function cardCard(me) {
+    var has = !!(me && me.card);
+    return el('section', { class: 'pt-card' }, [
+      el('h2', { text: 'Payment card' }),
+      el('p', {}, [el('strong', { text: has ? cardName(me.card) : 'No card saved yet' })]),
+      el('p', { class: 'pt-muted', text: (me && me.billing_exempt ? 'This account is not charged for interviews. ' : 'Charged $20 only when a company invites you to interview. ') +
+        'You enter the card on Stripe\'s secure page and come straight back here. Intervoomi never sees the full card number.' }),
+      el('div', { class: 'pt-row' }, [el('button', { class: 'pt-btn' + (has ? '' : ' pt-blue'), type: 'button', disabled: S.busy === 'card',
+        text: S.busy === 'card' ? 'Opening Stripe…' : (has ? 'Change card' : 'Save a card'), onclick: startCard })])
+    ]);
   }
   function typing() {
     var a = document.activeElement;
@@ -345,6 +384,7 @@
         el('p', { text: 'When an employer writes, a form needs an answer, or an application needs your OK, it shows up here and we email you at ' + (H.me ? H.me.personal_email : 'your personal address') + '.' })
       ]));
     }
+    out.push(cardCard(H.me));
     return out;
   }
 
@@ -497,8 +537,14 @@
     if (!S.token) { var f = document.getElementById(S.login.step === 'email' ? 'pt-email' : 'pt-code'); if (f) f.focus(); }
   }
 
+  var cardReturn = null;
+  try {
+    cardReturn = new URLSearchParams(location.search).get('card');
+    if (cardReturn) history.replaceState(null, '', location.pathname);
+  } catch (e) { cardReturn = null; }
   S.token = saved();
   render();
-  if (S.token) loadHome();
+  if (S.token && cardReturn === 'done') finishCard(true);
+  else if (S.token) { if (cardReturn === 'cancel') flash('No card was saved.', true); loadHome(); }
   setInterval(function () { if (S.token && !document.hidden) loadHome(true); }, 60000);
 })();
