@@ -9,7 +9,7 @@
   var who = document.getElementById('pt-who');
   var tabs = document.getElementById('pt-tabs');
   var S = { token: null, tab: 'home', me: null, counts: {}, home: null, inbox: null, apps: null, openMail: null, mail: {},
-            drafts: {}, answers: {}, confirm: null, busy: null, flash: null, cardChecked: false, login: { step: 'email', email: '', note: '', bad: false } };
+            drafts: {}, answers: {}, confirm: null, busy: null, flash: null, cardChecked: false, cardNote: null, login: { step: 'email', email: '', note: '', bad: false } };
 
   function save(v) { try { if (v) localStorage.setItem(KEY, v); else localStorage.removeItem(KEY); } catch (e) { return; } }
   function saved() { try { return localStorage.getItem(KEY); } catch (e) { return null; } }
@@ -165,11 +165,11 @@
     return /^https:\/\/checkout\.stripe\.com\//.test(String(u || '')) || (LOCAL && /^http:\/\/(127\.0\.0\.1|localhost)[:\/]/.test(String(u || '')));
   }
   function startCard() {
-    S.busy = 'card'; render();
+    S.busy = 'card'; S.cardNote = null; render();
     api('card_start').then(function (r) {
       if (r.ok && okCardUrl(r.url)) { location.href = r.url; return; }
       S.busy = null;
-      flash(r.ok ? problem({ error: 'card_setup' }) : problem(r), true);
+      S.cardNote = r.ok ? problem({ error: 'card_setup' }) : problem(r);   // shown beside the button, where the person is looking
       render();
     });
   }
@@ -189,6 +189,7 @@
       el('p', {}, [el('strong', { text: has ? cardName(me.card) : 'No card saved yet' })]),
       el('p', { class: 'pt-muted', text: (me && me.billing_exempt ? 'This account is not charged for interviews. ' : 'Charged $20 only when a company invites you to interview. ') +
         'You enter the card on Stripe\'s secure page and come straight back here. Intervoomi never sees the full card number.' }),
+      S.cardNote ? el('p', { class: 'pt-flash pt-bad', role: 'alert', text: S.cardNote }) : null,
       el('div', { class: 'pt-row' }, [el('button', { class: 'pt-btn' + (has ? '' : ' pt-blue'), type: 'button', disabled: S.busy === 'card',
         text: S.busy === 'card' ? 'Opening Stripe…' : (has ? 'Change card' : 'Save a card'), onclick: startCard })])
     ]);
