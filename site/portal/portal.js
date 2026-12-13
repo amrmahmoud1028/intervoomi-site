@@ -158,6 +158,7 @@
   // ---------- payment card (entered on Stripe's page, never here) ----------
   function cardName(c) {
     var b = String((c && c.brand) || 'card');
+    if (c && !c.brand && !c.last4) return 'A card is saved';
     return b.charAt(0).toUpperCase() + b.slice(1) + (c && c.last4 ? ' ending ' + c.last4 : '');
   }
   function okCardUrl(u) {
