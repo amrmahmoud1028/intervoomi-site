@@ -1,0 +1,471 @@
+// Intervoomi customer portal. Everything goes through one address (the portal API). Nothing from the server is ever
+// written into the page as HTML: all text is set with textContent.
+(function () {
+  'use strict';
+  var LOCAL = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+  var API = LOCAL ? '/webhook/iv-portal' : 'https://go.intervoomi.com/webhook/iv-portal';
+  var KEY = 'iv_portal_session';
+  var main = document.getElementById('portal');
+  var who = document.getElementById('pt-who');
+  var tabs = document.getElementById('pt-tabs');
+  var S = { token: null, tab: 'home', me: null, counts: {}, home: null, inbox: null, apps: null, openMail: null, mail: {},
+            drafts: {}, answers: {}, confirm: null, busy: null, flash: null, login: { step: 'email', email: '', note: '', bad: false } };
+
+  function save(v) { try { if (v) localStorage.setItem(KEY, v); else localStorage.removeItem(KEY); } catch (e) { return; } }
+  function saved() { try { return localStorage.getItem(KEY); } catch (e) { return null; } }
+
+  // ---------- small helpers ----------
+  function el(tag, attrs, kids) {
+    var n = document.createElement(tag), k;
+    for (k in attrs || {}) {
+      if (attrs[k] == null || attrs[k] === false) continue;
+      if (k === 'text') n.textContent = attrs[k];
+      else if (k === 'class') n.className = attrs[k];
+      else if (k.slice(0, 2) === 'on') n.addEventListener(k.slice(2), attrs[k]);
+      else if (k === 'value') n.value = attrs[k];
+      else if (k === 'disabled') n.disabled = true;
+      else n.setAttribute(k, attrs[k]);
+    }
+    (kids || []).forEach(function (c) { if (c != null && c !== false) n.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
+    return n;
+  }
+  function safeUrl(u) { return /^https:\/\//i.test(String(u || '')) || (LOCAL && /^http:\/\//i.test(String(u || ''))) ? u : null; }
+  function link(href, text, cls) {
+    var u = safeUrl(href);
+    return u ? el('a', { href: u, target: '_blank', rel: 'noopener noreferrer', class: cls || '', text: text }) : null;
+  }
+  function when(iso) {
+    var d = new Date(iso), n = new Date();
+    if (isNaN(d)) return '';
+    return d.toDateString() === n.toDateString() ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+      : d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  }
+  function whenFull(iso) {
+    var d = new Date(iso);
+    return isNaN(d) ? '' : d.toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  }
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+  function showValue(v) {
+    if (v === 'RESUME') return 'Your tailored resume (PDF)';
+    if (Array.isArray(v)) return v.join(', ');
+    return v == null || v === '' ? '(left blank)' : String(v);
+  }
+
+  function api(action, data) {
+    var body = { action: action }, k;
+    for (k in data || {}) body[k] = data[k];
+    if (S.token) body.token = S.token;
+    var ctl = new AbortController();
+    var timer = setTimeout(function () { ctl.abort(); }, 25000);
+    return fetch(API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ctl.signal })
+      .then(function (r) { if (!r.ok) throw new Error('http ' + r.status); return r.json(); })
+      .then(function (j) {
+        clearTimeout(timer);
+        if (j && j.error === 'signed_out') { signedOut('Your sign-in ended. Sign in again to continue.'); }
+        return j || { ok: false, error: 'server' };
+      }, function () { clearTimeout(timer); return { ok: false, error: 'network' }; });
+  }
+  function problem(r) {
+    var map = { network: 'We could not reach Intervoomi. Check your connection and try again.',
+      server: 'Something went wrong on our side. Try again in a minute.',
+      empty: 'Write something first.', too_long: 'That is too long. Shorten it and try again.',
+      daily_limit: 'You have sent a lot of replies today. Try again tomorrow, or write to hello@intervoomi.com.',
+      test_account: 'This is a test account, so replies are not sent.',
+      not_an_option: 'Pick one of the choices.', already: 'This one was already decided.',
+      not_found: 'We could not find that. It may have been handled already.' };
+    return map[r && r.error] || 'That did not work. Try again in a minute.';
+  }
+  function flash(text, bad) { S.flash = text ? { text: text, bad: !!bad } : null; }
+
+  // ---------- sign-in ----------
+  function signedOut(note) {
+    S.token = null; save(null);
+    S.me = null; S.home = null; S.inbox = null; S.apps = null; S.mail = {}; S.openMail = null; S.drafts = {}; S.answers = {};
+    S.login = { step: 'email', email: '', note: note || '', bad: false };
+    render();
+  }
+  function viewLogin() {
+    var L = S.login, box;
+    if (L.step === 'email') {
+      var email = el('input', { class: 'pt-input', type: 'email', id: 'pt-email', autocomplete: 'email', inputmode: 'email', required: 'required', value: L.email, placeholder: 'you@example.com' });
+      box = el('form', { class: 'pt-card pt-narrow', novalidate: 'novalidate', onsubmit: function (e) {
+        e.preventDefault();
+        var v = email.value.trim();
+        if (!/^\S+@\S+\.\S+$/.test(v)) { L.note = 'Type the email address you signed up with.'; L.bad = true; L.email = v; render(); return; }
+        L.email = v; S.busy = 'login'; render();
+        api('login_start', { email: v }).then(function (r) {
+          S.busy = null;
+          if (r.ok) { L.step = 'code'; L.note = ''; L.bad = false; } else { L.note = problem(r); L.bad = true; }
+          render();
+        });
+      } }, [
+        el('h2', { text: 'Sign in' }),
+        el('p', { text: 'We email a 6-digit code to the address you signed up with. There is no password.' }),
+        el('label', { class: 'pt-field', for: 'pt-email' }, ['Your email', email]),
+        L.note ? el('p', { class: 'pt-flash' + (L.bad ? ' pt-bad' : ''), role: 'alert', text: L.note }) : null,
+        el('div', { class: 'pt-row' }, [el('button', { class: 'pt-btn pt-primary', type: 'submit', disabled: S.busy === 'login', text: S.busy === 'login' ? 'Sending…' : 'Email me a code' })]),
+        el('p', { class: 'pt-muted' }, ['Not a customer yet? ', el('a', { href: '/early-access', text: 'Get early access' }), '.'])
+      ]);
+    } else {
+      var code = el('input', { class: 'pt-input pt-code', type: 'text', id: 'pt-code', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: '6', pattern: '[0-9]*', placeholder: '000000' });
+      box = el('form', { class: 'pt-card pt-narrow', novalidate: 'novalidate', onsubmit: function (e) {
+        e.preventDefault();
+        var v = code.value.replace(/\D/g, '');
+        if (v.length !== 6) { L.note = 'The code has 6 digits.'; L.bad = true; render(); return; }
+        S.busy = 'login'; render();
+        api('login_verify', { email: L.email, code: v }).then(function (r) {
+          S.busy = null;
+          if (r.ok && r.token) { S.token = r.token; save(r.token); S.login = { step: 'email', email: '', note: '', bad: false }; S.tab = 'home'; render(); loadHome(); }
+          else { L.note = r.error === 'bad_code' ? 'That code did not work. Check it, or ask for a new one.' : problem(r); L.bad = true; render(); }
+        });
+      } }, [
+        el('h2', { text: 'Check your email' }),
+        el('p', {}, ['If ', el('strong', { text: L.email }), ' belongs to an Intervoomi account, a 6-digit code is on its way from hello@intervoomi.com. It can take a minute, and it works for 10 minutes.']),
+        el('label', { class: 'pt-field', for: 'pt-code' }, ['6-digit code', code]),
+        L.note ? el('p', { class: 'pt-flash' + (L.bad ? ' pt-bad' : ''), role: 'alert', text: L.note }) : null,
+        el('div', { class: 'pt-row' }, [
+          el('button', { class: 'pt-btn pt-primary', type: 'submit', disabled: S.busy === 'login', text: S.busy === 'login' ? 'Checking…' : 'Sign in' }),
+          el('button', { class: 'pt-link', type: 'button', text: 'Use a different email or get a new code', onclick: function () { L.step = 'email'; L.note = ''; L.bad = false; render(); } })
+        ])
+      ]);
+    }
+    return [el('h1', { class: 'pt-h1' }, ['Your ', el('span', { text: 'portal.' })]), box];
+  }
+
+  // ---------- data ----------
+  function loadHome(quiet) {
+    return api('home').then(function (r) {
+      if (!r.ok) { if (!quiet && r.error !== 'signed_out') { flash(problem(r), true); render(); } return; }
+      S.home = r; S.me = r.me; S.counts = r.counts || {};
+      if (!quiet || (S.tab === 'home' && !typing())) render(); else renderHead();
+    });
+  }
+  function loadInbox() {
+    return api('inbox').then(function (r) {
+      if (!r.ok) { if (r.error !== 'signed_out') { flash(problem(r), true); render(); } return; }
+      S.inbox = r; render();
+    });
+  }
+  function loadApps() {
+    return api('applications').then(function (r) {
+      if (!r.ok) { if (r.error !== 'signed_out') { flash(problem(r), true); render(); } return; }
+      S.apps = r; render();
+    });
+  }
+  function typing() {
+    var a = document.activeElement;
+    return !!a && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT');
+  }
+  function go(tab) {
+    S.tab = tab; S.confirm = null; flash(null); render();
+    if (tab === 'home') loadHome();
+    if (tab === 'inbox') { loadInbox(); loadHome(true); }
+    if (tab === 'apps') loadApps();
+    window.scrollTo(0, 0);
+  }
+
+  // ---------- pieces shared by Home cards ----------
+  function answersBlock(answers) {
+    var rows = (answers || []).filter(function (a) { return a && a.label; });
+    if (!rows.length) return null;
+    return el('details', { class: 'pt-more' }, [
+      el('summary', { text: 'See the answers (' + rows.length + ')' }),
+      el('table', { class: 'pt-answers' }, [el('tbody', {}, rows.map(function (a) {
+        return el('tr', {}, [el('td', { text: a.label }), el('td', { class: 'pt-body', text: showValue(a.value) })]);
+      }))])
+    ]);
+  }
+  function linksRow(items) {
+    var kids = items.filter(Boolean);
+    return kids.length ? el('div', { class: 'pt-row pt-muted' }, kids) : null;
+  }
+  // A button that asks once more before doing something that cannot be undone.
+  function confirmable(key, label, cls, question, yesLabel, run) {
+    if (S.confirm === key) {
+      return el('div', { class: 'pt-item' }, [
+        el('p', { text: question }),
+        el('div', { class: 'pt-row' }, [
+          el('button', { class: 'pt-btn pt-primary', type: 'button', disabled: S.busy === key, text: S.busy === key ? 'Working…' : yesLabel, onclick: function () { S.busy = key; render(); run(); } }),
+          el('button', { class: 'pt-btn', type: 'button', text: 'Cancel', onclick: function () { S.confirm = null; render(); } })
+        ])
+      ]);
+    }
+    return el('button', { class: 'pt-btn ' + (cls || ''), type: 'button', text: label, onclick: function () { S.confirm = key; render(); } });
+  }
+  function act(action, data, doneText) {
+    api(action, data).then(function (r) {
+      S.busy = null; S.confirm = null;
+      flash(r.ok ? doneText : problem(r), !r.ok);
+      loadHome();
+    });
+  }
+
+  // ---------- Home ----------
+  var WHY = {
+    captcha_after_submit: 'We filled it in and pressed Submit, but the employer\'s site then asked for a CAPTCHA puzzle. Only a person can do that, so nothing has been sent yet.',
+    captcha_on_form: 'It is filled in, but the form has a CAPTCHA that only a person can do, so nothing has been sent yet.',
+    form_problem: 'We filled it in and pressed Submit, but the form showed a problem, so nothing has been sent yet.',
+    could_not_fill: 'We could not fill in every required answer on this form, so nothing has been sent yet.',
+    no_submit_button: 'We filled it in but could not find the Submit button, so nothing has been sent yet.',
+    apply_yourself: 'It is filled in and checked on our side. This employer only accepts applications sent from your own device, so the last step is yours. Nothing has been sent yet.'
+  };
+  function jobLine(company, title) { return (company || 'An employer') + (title ? ' · ' + title : ''); }
+
+  function questionItem(q) {
+    var key = 'q-' + q.id, kids = [el('h3', { text: jobLine(q.company, q.job_title) })];
+    if (q.kind === 'finish_yourself') {
+      kids.push(el('p', { text: 'This employer asks applicants not to use AI to write their answers, so this application is yours to finish.' }));
+      kids.push(linksRow([link(q.job_url, 'Open the job posting')]));
+      kids.push(el('div', { class: 'pt-row' }, [
+        confirmable(key + '-applied', 'I applied myself', '', 'Mark this job as applied by you?', 'Yes, I applied', function () { act('question_job', { id: q.id, do: 'applied' }, 'Marked as applied.'); }),
+        confirmable(key + '-skip', 'Skip this job', '', 'Skip this job? We will not apply to it.', 'Yes, skip it', function () { act('question_job', { id: q.id, do: 'skip' }, 'Skipped. We will not apply to that job.'); })
+      ]));
+      return el('div', { class: 'pt-item' }, kids);
+    }
+    kids.push(el('p', {}, [el('strong', { text: q.question })]));
+    if (q.reason) kids.push(el('p', { class: 'pt-muted', text: 'Why we are asking: ' + q.reason }));
+    var options = Array.isArray(q.options) ? q.options : [];
+    if (options.length) {
+      kids.push(el('div', { class: 'pt-row', role: 'group', 'aria-label': 'Choices' }, options.map(function (o) {
+        return el('button', { class: 'pt-btn pt-choice', type: 'button', 'aria-pressed': S.answers[q.id] === o ? 'true' : 'false', text: String(o),
+          onclick: function () { S.answers[q.id] = o; render(); } });
+      })));
+    } else {
+      var id = 'pt-answer-' + q.id;
+      kids.push(el('label', { class: 'pt-field', for: id }, ['Your answer',
+        el('textarea', { class: 'pt-text', id: id, rows: '3', value: S.answers[q.id] || '', oninput: function (e) { S.answers[q.id] = e.target.value; } })]));
+    }
+    kids.push(el('div', { class: 'pt-row' }, [
+      el('button', { class: 'pt-btn pt-primary', type: 'button', disabled: S.busy === key, text: S.busy === key ? 'Saving…' : 'Save answer', onclick: function () {
+        var a = String(S.answers[q.id] || '').trim();
+        if (!a) { flash(options.length ? 'Pick one of the choices first.' : 'Write your answer first.', true); render(); return; }
+        S.busy = key; render();
+        api('answer', { id: q.id, answer: a }).then(function (r) {
+          S.busy = null; delete S.answers[q.id];
+          flash(r.ok ? 'Saved. We will use this answer from now on, and that application is moving again.' : problem(r), !r.ok);
+          loadHome();
+        });
+      } }),
+      confirmable(key + '-skip', 'Skip this job', '', 'Skip this job? We will not apply to it.', 'Yes, skip it', function () { act('question_job', { id: q.id, do: 'skip' }, 'Skipped. We will not apply to that job.'); })
+    ]));
+    return el('div', { class: 'pt-item' }, kids);
+  }
+  function approvalItem(a) {
+    var key = 'a-' + a.match_id;
+    return el('div', { class: 'pt-item' }, [
+      el('h3', { text: jobLine(a.company, a.job_title) }),
+      el('p', { text: 'Filled in and ready. Nothing has been sent yet.' }),
+      linksRow([link(a.shot_link, 'Screenshot of the filled form'), link(a.resume_link, 'Tailored resume (PDF)'), link(a.job_url, 'Job posting')]),
+      answersBlock(a.answers),
+      el('div', { class: 'pt-row' }, [
+        confirmable(key + '-submit', 'Submit application', 'pt-primary', 'Submit this application? We fill the form in again and send it within about 10 minutes.', 'Yes, submit it',
+          function () { act('decide', { id: a.match_id, do: 'submit' }, 'Approved. We will submit it within about 10 minutes.'); }),
+        confirmable(key + '-skip', 'Skip this job', '', 'Skip this job? We will not apply to it.', 'Yes, skip it',
+          function () { act('decide', { id: a.match_id, do: 'skip' }, 'Skipped. We will not apply to that job.'); })
+      ])
+    ]);
+  }
+  function finishItem(f) {
+    var key = 'f-' + f.match_id;
+    return el('div', { class: 'pt-item' }, [
+      el('h3', { text: jobLine(f.company, f.job_title) }),
+      el('p', { text: WHY[f.reason] || 'This application needs one step from you. Nothing has been sent yet.' }),
+      f.reason === 'form_problem' && f.detail ? el('p', { class: 'pt-muted', text: f.detail }) : null,
+      el('div', { class: 'pt-row' }, [
+        link(f.live_url, 'Finish it now', 'pt-btn pt-blue'),
+        link(f.form_url, 'Open the form', 'pt-btn' + (f.live_url ? '' : ' pt-blue'))
+      ]),
+      el('p', { class: 'pt-muted', text: (f.live_url ? '"Finish it now" opens the form in our browser, filled in, for you to check and submit. ' : '') +
+        'With the Intervoomi Fill extension for Chrome, "Open the form" fills it in for you. Without it, upload the resume and copy in the answers below.' }),
+      linksRow([link(f.resume_link, 'Tailored resume (PDF)'), link(f.shot_link, 'Screenshot of the filled form')]),
+      answersBlock(f.answers),
+      el('div', { class: 'pt-row' }, [
+        confirmable(key + '-done', 'I submitted it myself', '', 'Mark this application as submitted by you?', 'Yes, I submitted it',
+          function () { act('decide', { id: f.match_id, do: 'done' }, 'Marked as applied. We will watch your inbox for their reply.'); }),
+        confirmable(key + '-skip', 'Skip this job', '', 'Skip this job? We will not apply to it.', 'Yes, skip it',
+          function () { act('decide', { id: f.match_id, do: 'skip' }, 'Skipped. We will not apply to that job.'); })
+      ])
+    ]);
+  }
+  function lockedCard(n) {
+    return el('section', { class: 'pt-card pt-orange', role: 'status' }, [
+      el('h2', { text: plural(n, 'interview invitation is', 'interview invitations are') + ' waiting' }),
+      el('p', { text: 'You reached your budget, so we locked ' + (n === 1 ? 'it' : 'them') + ' instead of charging you. Invitations often expire within a few days.' }),
+      el('p', {}, ['Unlocking from the portal is coming soon. For now, write to ', el('a', { href: 'mailto:hello@intervoomi.com', text: 'hello@intervoomi.com' }), ' and we will unlock it or decline it for you.'])
+    ]);
+  }
+  function viewHome() {
+    var H = S.home, out = [];
+    if (!H) return [el('p', { class: 'pt-muted', text: 'Loading…' })];
+    out.push(el('h1', { class: 'pt-h1' }, ['Hi ', el('span', { text: (H.me && H.me.first_name ? H.me.first_name : 'there') + '.' })]));
+    if (H.me && H.me.applying_status === 'paused') out.push(el('p', { class: 'pt-flash pt-bad', role: 'status', text: 'Applying is paused. We are not sending new applications right now.' }));
+    if (H.counts && H.counts.locked > 0) out.push(lockedCard(H.counts.locked));
+    var qs = H.questions || [], as = H.approvals || [], fs = H.finish || [];
+    if (qs.length) out.push(el('section', { class: 'pt-card pt-yellow' }, [
+      el('h2', { text: plural(qs.length, 'question', 'questions') + ' for you' }),
+      el('p', { text: 'These applications are on hold until you answer. We save your answer, so we will not ask the same thing again.' })
+    ].concat(qs.map(questionItem))));
+    if (as.length) out.push(el('section', { class: 'pt-card' }, [
+      el('h2', { text: plural(as.length, 'application', 'applications') + ' waiting for your OK' }),
+      H.me && H.me.approvals_remaining != null ? el('p', { class: 'pt-muted', text: 'You have ' + plural(H.me.approvals_remaining, 'approval', 'approvals') + ' left. After that we submit automatically.' }) : null
+    ].concat(as.map(approvalItem))));
+    if (fs.length) out.push(el('section', { class: 'pt-card pt-purple' }, [
+      el('h2', { text: plural(fs.length, 'application is', 'applications are') + ' ready for you to submit' })
+    ].concat(fs.map(finishItem))));
+    if (!qs.length && !as.length && !fs.length && !(H.counts && H.counts.locked > 0)) {
+      out.push(el('section', { class: 'pt-card' }, [
+        el('h2', { text: 'Nothing needs you right now' }),
+        el('p', { text: 'When an employer writes, a form needs an answer, or an application needs your OK, it shows up here and we email you at ' + (H.me ? H.me.personal_email : 'your personal address') + '.' })
+      ]));
+    }
+    out.push(el('div', { class: 'pt-tiles' }, [
+      el('div', { class: 'pt-tile' }, [el('b', { text: String((H.counts && H.counts.applications) || 0) }), 'Applications sent']),
+      el('div', { class: 'pt-tile' }, [el('b', { text: String((H.counts && H.counts.unread) || 0) }), 'Unread emails from employers'])
+    ]));
+    return out;
+  }
+
+  // ---------- Inbox ----------
+  var KIND = { interview_invite: ['Interview', 'pt-orange'], interview_happened: ['Interview', 'pt-orange'], question: ['Question', 'pt-yellow'],
+    assessment: ['Test', 'pt-purple'], rejection: ['Not this time', ''], confirmation: ['Received', ''], other: ['Email', ''] };
+  var SENT = { queued: 'Sending… (it goes out within a minute)', sending: 'Sending…', sent: 'Sent', failed: 'Not sent. Try again, or write to hello@intervoomi.com.' };
+  function openMail(id) {
+    if (S.openMail === id) { S.openMail = null; render(); return; }
+    S.openMail = id; render();
+    refreshMail(id);
+  }
+  function refreshMail(id) {
+    return api('email', { id: id }).then(function (r) {
+      if (!r.ok) { if (r.error !== 'signed_out') { flash(problem(r), true); S.openMail = null; render(); } return; }
+      S.mail[id] = r;
+      (S.inbox && S.inbox.emails || []).forEach(function (m) { if (m.id === id && m.unread) { m.unread = false; S.counts.unread = Math.max(0, (S.counts.unread || 1) - 1); } });
+      if (S.openMail === id && !typing()) render(); else renderHead();
+    });
+  }
+  function mailOpen(m) {
+    var d = S.mail[m.id];
+    if (!d) return el('div', { class: 'pt-open' }, [el('p', { class: 'pt-muted', text: 'Opening…' })]);
+    var e = d.email, key = 'r-' + m.id, id = 'pt-reply-' + m.id;
+    var kids = [
+      el('div', { class: 'pt-muted' }, [el('strong', { text: 'From: ' }), (e.from_name ? e.from_name + ' ' : '') + '<' + e.from_address + '> · ' + whenFull(e.received_at)]),
+      el('div', {}, [el('strong', { text: e.subject })]),
+      el('div', { class: 'pt-body', text: e.body || '(This email has no text. It may be a picture or an attachment. Write to hello@intervoomi.com and we will send it to you.)' }),
+      e.cut_short ? el('p', { class: 'pt-muted', text: 'This is a long email and the end is cut off here.' }) : null
+    ];
+    (d.replies || []).forEach(function (r) {
+      kids.push(el('div', { class: 'pt-mine' }, [
+        el('div', { class: 'pt-muted' }, [el('strong', { text: 'You replied' }), ' · ' + whenFull(r.created_at) + ' · ' + (SENT[r.status] || r.status)]),
+        el('div', { class: 'pt-body', text: r.body })
+      ]));
+    });
+    if (d.can_reply) {
+      kids.push(el('label', { class: 'pt-field', for: id }, ['Reply to ' + e.reply_address + ' from ' + (S.inbox ? S.inbox.mailbox : 'your Intervoomi address'),
+        el('textarea', { class: 'pt-text', id: id, rows: '5', placeholder: 'Write your reply', value: S.drafts[m.id] || '', oninput: function (ev) { S.drafts[m.id] = ev.target.value; } })]));
+      if (/no-?reply|do-?not-?reply|notifications?@/i.test(e.reply_address)) kids.push(el('p', { class: 'pt-muted', text: 'This looks like an address that may not read replies. If the email names a person or a link to use instead, use that.' }));
+      kids.push(el('div', { class: 'pt-row' }, [
+        el('button', { class: 'pt-btn pt-primary', type: 'button', disabled: S.busy === key, text: S.busy === key ? 'Sending…' : 'Send reply', onclick: function () {
+          var body = String(S.drafts[m.id] || '').trim();
+          if (!body) { flash('Write something first.', true); render(); return; }
+          S.busy = key; render();
+          api('reply', { id: m.id, body: body }).then(function (r) {
+            S.busy = null;
+            if (r.ok) {
+              delete S.drafts[m.id]; d.replies = (d.replies || []).concat([r.reply]); m.replies = (m.replies || 0) + 1;
+              flash('Your reply is on its way to ' + e.reply_address + '. Their answer will show up here.');
+              setTimeout(function () { refreshMail(m.id); }, 35000);
+              setTimeout(function () { refreshMail(m.id); }, 90000);
+            } else { flash(problem(r), true); }
+            render();
+          });
+        } })
+      ]));
+    } else {
+      kids.push(el('p', { class: 'pt-muted', text: 'Replies are turned off for this test account.' }));
+    }
+    return el('div', { class: 'pt-open' }, kids);
+  }
+  function mailItem(m) {
+    var kind = KIND[m.category] || KIND.other, open = S.openMail === m.id;
+    return el('div', { class: 'pt-mail' + (m.unread ? ' pt-unread' : '') }, [
+      el('button', { class: 'pt-mailrow', type: 'button', 'aria-expanded': open ? 'true' : 'false', onclick: function () { openMail(m.id); } }, [
+        el('span', { class: 'pt-badge ' + kind[1], text: kind[0] }),
+        el('span', { class: 'pt-from' }, [el('span', { text: m.from_name || m.from_address }), el('span', { class: 'pt-muted', text: m.subject + (m.replies ? ' · you replied' : '') })]),
+        el('span', { class: 'pt-muted', text: when(m.received_at) })
+      ]),
+      open ? mailOpen(m) : null
+    ]);
+  }
+  function viewInbox() {
+    var I = S.inbox, out = [el('h1', { class: 'pt-h1' }, ['Your ', el('span', { text: 'inbox.' })])];
+    if (!I) { out.push(el('p', { class: 'pt-muted', text: 'Loading…' })); return out; }
+    out.push(el('section', { class: 'pt-card pt-yellow' }, [
+      el('h2', { text: 'Your job-hunt address' }),
+      el('p', {}, [el('strong', { text: I.mailbox })]),
+      el('p', { text: 'This goes on every application. Employers write to it, and you read and reply right here. There is no separate mail app or password. We email ' + I.personal_email + ' whenever something needs you.' })
+    ]));
+    var locked = I.locked || [], mails = I.emails || [];
+    var list = [el('div', { class: 'pt-row' }, [el('h2', { text: 'Emails from employers' }),
+      el('button', { class: 'pt-link', type: 'button', text: 'Check for new email', onclick: function () { loadInbox(); loadHome(true); } })])];
+    locked.forEach(function (l) {
+      list.push(el('div', { class: 'pt-mail' }, [el('div', { class: 'pt-mailrow' }, [
+        el('span', { class: 'pt-badge pt-orange', text: 'Locked' }),
+        el('span', { class: 'pt-from' }, [el('span', { text: 'Hidden until it is unlocked' }), el('span', { class: 'pt-muted', text: 'Interview invitation. Write to hello@intervoomi.com to unlock or decline it.' })]),
+        el('span', { class: 'pt-muted', text: when(l.locked_at) })
+      ])]));
+    });
+    mails.forEach(function (m) { list.push(mailItem(m)); });
+    if (!locked.length && !mails.length) list.push(el('p', { text: 'No emails yet. When an employer replies to one of your applications, it shows up here and we email you.' }));
+    out.push(el('section', { class: 'pt-card' }, list));
+    return out;
+  }
+
+  // ---------- Applications ----------
+  var STATUS = { applied: 'Applied', interview: 'Interview', not_selected: 'Not selected' };
+  function viewApps() {
+    var A = S.apps, out = [el('h1', { class: 'pt-h1' }, ['Your ', el('span', { text: 'applications.' })])];
+    if (!A) { out.push(el('p', { class: 'pt-muted', text: 'Loading…' })); return out; }
+    var rows = A.applications || [];
+    var card = [el('h2', { text: plural(rows.length, 'application', 'applications') + ' sent' })];
+    if (A.in_progress > 0) card.push(el('p', { class: 'pt-muted', text: plural(A.in_progress, 'more is', 'more are') + ' being prepared.' }));
+    if (!rows.length) card.push(el('p', { text: 'Nothing here yet. Each application shows up here as soon as it is sent.' }));
+    else card.push(el('table', { class: 'pt-table' }, [
+      el('thead', {}, [el('tr', {}, [el('th', { text: 'Company' }), el('th', { text: 'Role' }), el('th', { text: 'Applied' }), el('th', { text: 'Status' })])]),
+      el('tbody', {}, rows.map(function (r) {
+        return el('tr', {}, [
+          el('td', {}, [el('strong', { text: r.company })]),
+          el('td', {}, [link(r.job_url, r.role) || r.role]),
+          el('td', { text: when(r.applied_at) }),
+          el('td', {}, [el('span', { class: 'pt-badge' + (r.status === 'interview' ? ' pt-orange' : ''), text: STATUS[r.status] || r.status })])
+        ]);
+      }))
+    ]));
+    out.push(el('section', { class: 'pt-card' }, card));
+    return out;
+  }
+
+  // ---------- frame ----------
+  function renderHead() {
+    who.textContent = ''; tabs.textContent = '';
+    if (!S.token) return;
+    if (S.me) who.appendChild(el('span', { text: 'Signed in as ' + S.me.personal_email }));
+    who.appendChild(el('button', { class: 'pt-link', type: 'button', text: 'Sign out', onclick: function () { api('logout').then(function () { signedOut(''); }); } }));
+    var needs = S.home ? (S.home.questions || []).length + (S.home.approvals || []).length + (S.home.finish || []).length + ((S.home.counts && S.home.counts.locked) || 0) : 0;
+    [['home', 'Home', needs], ['inbox', 'Inbox', S.counts.unread || 0], ['apps', 'Applications', 0]].forEach(function (t) {
+      tabs.appendChild(el('button', { class: 'pt-tab', type: 'button', 'aria-current': S.tab === t[0] ? 'page' : null, onclick: function () { go(t[0]); } },
+        [t[1], t[2] ? el('span', { class: 'pt-count', text: String(t[2]), 'aria-label': t[2] + ' waiting' }) : null]));
+    });
+  }
+  function render() {
+    renderHead();
+    var kids = !S.token ? viewLogin() : S.tab === 'inbox' ? viewInbox() : S.tab === 'apps' ? viewApps() : viewHome();
+    main.textContent = '';
+    if (S.flash && S.token) main.appendChild(el('p', { class: 'pt-flash' + (S.flash.bad ? ' pt-bad' : ''), role: S.flash.bad ? 'alert' : 'status', text: S.flash.text }));
+    kids.forEach(function (k) { if (k) main.appendChild(k); });
+    if (!S.token) { var f = document.getElementById(S.login.step === 'email' ? 'pt-email' : 'pt-code'); if (f) f.focus(); }
+  }
+
+  S.token = saved();
+  render();
+  if (S.token) loadHome();
+  setInterval(function () { if (S.token && !document.hidden) loadHome(true); }, 60000);
+})();
