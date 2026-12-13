@@ -72,7 +72,8 @@
       daily_limit: 'You have sent a lot of replies today. Try again tomorrow, or write to hello@intervoomi.com.',
       test_account: 'This is a test account, so replies are not sent.',
       not_an_option: 'Pick one of the choices.', already: 'This one was already decided.',
-      not_found: 'We could not find that. It may have been handled already.' };
+      not_found: 'We could not find that. It may have been handled already.',
+      no_card: 'There is no card saved on your account yet, so we cannot unlock it here. Write to hello@intervoomi.com and we will help you add one.' };
     return map[r && r.error] || 'That did not work. Try again in a minute.';
   }
   function flash(text, bad) { S.flash = text ? { text: text, bad: !!bad } : null; }
@@ -182,7 +183,7 @@
   // A button that asks once more before doing something that cannot be undone.
   function confirmable(key, label, cls, question, yesLabel, run) {
     if (S.confirm === key) {
-      return el('div', { class: 'pt-item' }, [
+      return el('div', { class: 'pt-confirm' }, [
         el('p', { text: question }),
         el('div', { class: 'pt-row' }, [
           el('button', { class: 'pt-btn pt-primary', type: 'button', disabled: S.busy === key, text: S.busy === key ? 'Working…' : yesLabel, onclick: function () { S.busy = key; render(); run(); } }),
@@ -195,8 +196,8 @@
   function act(action, data, doneText) {
     api(action, data).then(function (r) {
       S.busy = null; S.confirm = null;
-      flash(r.ok ? doneText : problem(r), !r.ok);
-      loadHome();
+      flash(r.ok ? (typeof doneText === 'function' ? doneText(r) : doneText) : problem(r), !r.ok);
+      if (S.tab === 'inbox') { loadInbox(); loadHome(true); } else loadHome();
     });
   }
 
@@ -287,19 +288,45 @@
       ])
     ]);
   }
-  function lockedCard(n) {
-    return el('section', { class: 'pt-card pt-orange', role: 'status' }, [
-      el('h2', { text: plural(n, 'interview invitation is', 'interview invitations are') + ' waiting' }),
-      el('p', { text: 'You reached your budget, so we locked ' + (n === 1 ? 'it' : 'them') + ' instead of charging you. Invitations often expire within a few days.' }),
-      el('p', {}, ['Unlocking from the portal is coming soon. For now, write to ', el('a', { href: 'mailto:hello@intervoomi.com', text: 'hello@intervoomi.com' }), ' and we will unlock it or decline it for you.'])
+  // A locked interview invitation: unlock it for $20, or decline it. Shown on Home and in the Inbox.
+  function lockedButtons(l) {
+    var key = 'l-' + l.id, short = String(l.price || '$20').split(' ')[0];
+    if (l.state === 'unlocking') return null;
+    return el('div', { class: 'pt-row' }, [
+      confirmable(key + '-unlock', 'Unlock for ' + short, 'pt-blue', 'Charge ' + (l.price || '$20') + ' to your saved card and show you the invitation?', 'Yes, unlock it',
+        function () { act('locked', { id: l.id, do: 'unlock' }, function (r) {
+          return r.result === 'unlocked' ? 'Unlocked. The invitation is in your inbox now.'
+            : 'Unlocking. We are charging your card now. The invitation will show up in your inbox within about 5 minutes, and we will email your receipt.';
+        }); }),
+      confirmable(key + '-decline', 'Decline offer', '', 'We will politely decline for you and you will not be charged. You will not find out which company it was.', 'Decline it',
+        function () { act('locked', { id: l.id, do: 'decline' }, 'Declined. We let the company know you are not moving forward. No charge.'); })
     ]);
+  }
+  function lockedText(l) {
+    return l.state === 'unlocking' ? 'We are charging your card now. The invitation will show up in your inbox within about 5 minutes.'
+      : l.state === 'failed' ? 'Your card did not go through, so this invitation is still locked. Received ' + when(l.locked_at) + '.'
+      : 'Interview invitation, received ' + when(l.locked_at) + '. Hidden until you unlock it.';
+  }
+  function lockedCard(list) {
+    var open = list.filter(function (l) { return l.state !== 'unlocking'; }).length;
+    return el('section', { class: 'pt-card pt-orange', role: 'status' }, [
+      el('h2', { text: open ? plural(open, 'interview invitation is', 'interview invitations are') + ' waiting' : 'Unlocking your invitation' }),
+      open ? el('p', { text: 'A company invited you to interview after you reached your budget, so we locked the invitation instead of charging you. Invitations often expire within a few days.' }) : null
+    ].concat(list.map(function (l) {
+      return el('div', { class: 'pt-item' }, [el('p', {}, [el('strong', { text: lockedText(l) })]), lockedButtons(l)]);
+    })));
   }
   function viewHome() {
     var H = S.home, out = [];
     if (!H) return [el('p', { class: 'pt-muted', text: 'Loading…' })];
     out.push(el('h1', { class: 'pt-h1' }, ['Hi ', el('span', { text: (H.me && H.me.first_name ? H.me.first_name : 'there') + '.' })]));
+    var tiles = el('div', { class: 'pt-tiles' }, [
+      el('div', { class: 'pt-tile' }, [el('b', { text: String((H.counts && H.counts.applications) || 0) }), 'Applications sent']),
+      el('div', { class: 'pt-tile' }, [el('b', { text: String((H.counts && H.counts.unread) || 0) }), 'Unread emails from employers'])
+    ]);
     if (H.me && H.me.applying_status === 'paused') out.push(el('p', { class: 'pt-flash pt-bad', role: 'status', text: 'Applying is paused. We are not sending new applications right now.' }));
-    if (H.counts && H.counts.locked > 0) out.push(lockedCard(H.counts.locked));
+    out.push(tiles);
+    if ((H.locked || []).length) out.push(lockedCard(H.locked));
     var qs = H.questions || [], as = H.approvals || [], fs = H.finish || [];
     if (qs.length) out.push(el('section', { class: 'pt-card pt-yellow' }, [
       el('h2', { text: plural(qs.length, 'question', 'questions') + ' for you' }),
@@ -312,22 +339,18 @@
     if (fs.length) out.push(el('section', { class: 'pt-card pt-purple' }, [
       el('h2', { text: plural(fs.length, 'application is', 'applications are') + ' ready for you to submit' })
     ].concat(fs.map(finishItem))));
-    if (!qs.length && !as.length && !fs.length && !(H.counts && H.counts.locked > 0)) {
+    if (!qs.length && !as.length && !fs.length && !(H.locked || []).length) {
       out.push(el('section', { class: 'pt-card' }, [
         el('h2', { text: 'Nothing needs you right now' }),
         el('p', { text: 'When an employer writes, a form needs an answer, or an application needs your OK, it shows up here and we email you at ' + (H.me ? H.me.personal_email : 'your personal address') + '.' })
       ]));
     }
-    out.push(el('div', { class: 'pt-tiles' }, [
-      el('div', { class: 'pt-tile' }, [el('b', { text: String((H.counts && H.counts.applications) || 0) }), 'Applications sent']),
-      el('div', { class: 'pt-tile' }, [el('b', { text: String((H.counts && H.counts.unread) || 0) }), 'Unread emails from employers'])
-    ]));
     return out;
   }
 
   // ---------- Inbox ----------
-  var KIND = { interview_invite: ['Interview', 'pt-orange'], interview_happened: ['Interview', 'pt-orange'], question: ['Question', 'pt-yellow'],
-    assessment: ['Test', 'pt-purple'], rejection: ['Not this time', ''], confirmation: ['Received', ''], other: ['Email', ''] };
+  var KIND = { interview_invite: ['Interview', 'pt-chip-interview'], interview_happened: ['Interview', 'pt-chip-interview'], question: ['Question', 'pt-chip-question'],
+    assessment: ['Test', 'pt-chip-test'], rejection: ['Not this time', 'pt-chip-no'], confirmation: ['Received', 'pt-chip-received'], other: ['Email', 'pt-chip-email'] };
   var SENT = { queued: 'Sending… (it goes out within a minute)', sending: 'Sending…', sent: 'Sent', failed: 'Not sent. Try again, or write to hello@intervoomi.com.' };
   function openMail(id) {
     if (S.openMail === id) { S.openMail = null; render(); return; }
@@ -407,11 +430,11 @@
     var list = [el('div', { class: 'pt-row' }, [el('h2', { text: 'Emails from employers' }),
       el('button', { class: 'pt-link', type: 'button', text: 'Check for new email', onclick: function () { loadInbox(); loadHome(true); } })])];
     locked.forEach(function (l) {
-      list.push(el('div', { class: 'pt-mail' }, [el('div', { class: 'pt-mailrow' }, [
-        el('span', { class: 'pt-badge pt-orange', text: 'Locked' }),
-        el('span', { class: 'pt-from' }, [el('span', { text: 'Hidden until it is unlocked' }), el('span', { class: 'pt-muted', text: 'Interview invitation. Write to hello@intervoomi.com to unlock or decline it.' })]),
+      list.push(el('div', { class: 'pt-mail' }, [el('div', { class: 'pt-mailrow pt-still' }, [
+        el('span', { class: 'pt-badge ' + (l.state === 'unlocking' ? 'pt-chip-unlocking' : 'pt-chip-locked'), text: l.state === 'unlocking' ? 'Unlocking' : 'Locked' }),
+        el('span', { class: 'pt-from' }, [el('span', { text: l.state === 'unlocking' ? 'Almost there' : 'Hidden until you unlock it' }), el('span', { class: 'pt-muted pt-wrap', text: lockedText(l) })]),
         el('span', { class: 'pt-muted', text: when(l.locked_at) })
-      ])]));
+      ]), lockedButtons(l)]));
     });
     mails.forEach(function (m) { list.push(mailItem(m)); });
     if (!locked.length && !mails.length) list.push(el('p', { text: 'No emails yet. When an employer replies to one of your applications, it shows up here and we email you.' }));
@@ -435,7 +458,7 @@
           el('td', {}, [el('strong', { text: r.company })]),
           el('td', {}, [link(r.job_url, r.role) || r.role]),
           el('td', { text: when(r.applied_at) }),
-          el('td', {}, [el('span', { class: 'pt-badge' + (r.status === 'interview' ? ' pt-orange' : ''), text: STATUS[r.status] || r.status })])
+          el('td', {}, [el('span', { class: 'pt-badge ' + (r.status === 'interview' ? 'pt-chip-interview' : r.status === 'not_selected' ? 'pt-chip-no' : 'pt-chip-received'), text: STATUS[r.status] || r.status })])
         ]);
       }))
     ]));
@@ -447,7 +470,17 @@
   function renderHead() {
     who.textContent = ''; tabs.textContent = '';
     if (!S.token) return;
-    if (S.me) who.appendChild(el('span', { text: 'Signed in as ' + S.me.personal_email }));
+    var others = S.me && Array.isArray(S.me.accounts) ? S.me.accounts.filter(function (a) { return a.id !== S.me.id; }) : [];
+    if (S.me) who.appendChild(el('span', { text: 'Signed in as ' + S.me.personal_email + (others.length ? ' (' + S.me.mailbox + ')' : '') }));
+    others.forEach(function (a) {
+      who.appendChild(el('button', { class: 'pt-link', type: 'button', text: 'Switch to ' + a.mailbox + (a.test_account ? ' (test)' : ''), onclick: function () {
+        api('switch', { id: a.id }).then(function (r) {
+          if (!r.ok) { flash(problem(r), true); render(); return; }
+          S.home = null; S.inbox = null; S.apps = null; S.mail = {}; S.openMail = null; S.drafts = {}; S.answers = {}; S.confirm = null; flash(null);
+          go('home');
+        });
+      } }));
+    });
     who.appendChild(el('button', { class: 'pt-link', type: 'button', text: 'Sign out', onclick: function () { api('logout').then(function () { signedOut(''); }); } }));
     var needs = S.home ? (S.home.questions || []).length + (S.home.approvals || []).length + (S.home.finish || []).length + ((S.home.counts && S.home.counts.locked) || 0) : 0;
     [['home', 'Home', needs], ['inbox', 'Inbox', S.counts.unread || 0], ['apps', 'Applications', 0]].forEach(function (t) {
