@@ -345,7 +345,7 @@
   }
   function lockedText(l) {
     return l.state === 'unlocking' ? 'We are charging your card now. The invitation will show up in your inbox within about 5 minutes.'
-      : l.state === 'failed' ? 'Your card did not go through, so this invitation is still locked. Received ' + when(l.locked_at) + '.'
+      : l.state === 'failed' ? (l.why === 'no_card' ? 'There was no card saved when this invitation arrived, so it is locked. Save a card, then unlock it.' : 'Your card did not go through, so this invitation is still locked.') + ' Received ' + when(l.locked_at) + '.'
       : 'Interview invitation, received ' + when(l.locked_at) + '. Hidden until you unlock it.';
   }
   function lockedCard(list) {
@@ -365,7 +365,10 @@
       el('div', { class: 'pt-tile' }, [el('b', { text: String((H.counts && H.counts.applications) || 0) }), 'Applications sent']),
       el('div', { class: 'pt-tile' }, [el('b', { text: String((H.counts && H.counts.unread) || 0) }), 'Unread emails from employers'])
     ]);
-    if (H.me && H.me.applying_status === 'paused') out.push(el('p', { class: 'pt-flash pt-bad', role: 'status', text: 'Applying is paused. We are not sending new applications right now.' }));
+    var HOLD = { no_card: 'New applications are on hold until you save a card. Use the Payment card section at the bottom of this page.',
+      unpaid: 'New applications are on hold because a payment did not go through. Unlock the waiting invitation below, or change your card first.',
+      budget: 'You reached your interview budget for this period, so we stopped sending new applications. Invitations from applications already sent can still arrive.' };
+    if (H.me && H.me.applying_status === 'paused') out.push(el('p', { class: 'pt-flash pt-bad', role: 'status', text: HOLD[H.me.hold_reason] || 'Applying is paused. We are not sending new applications right now.' }));
     out.push(tiles);
     if ((H.locked || []).length) out.push(lockedCard(H.locked));
     var qs = H.questions || [], as = H.approvals || [], fs = H.finish || [];
