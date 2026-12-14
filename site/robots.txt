@@ -1,4 +1,2 @@
 User-agent: *
-Allow: /
-Disallow: /portal
-Sitemap: https://intervoomi.com/sitemap.xml
+Disallow: /
